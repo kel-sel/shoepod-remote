@@ -82,6 +82,9 @@
   th { font-weight: 600; color: var(--text-secondary); }
   .ok { color: var(--good); font-weight: 650; } .bad { color: var(--bad); font-weight: 650; }
   details summary { cursor: pointer; font-weight: 650; }
+  .warn { font-weight: 650; border-width: 2px; }
+  .warn.orange { border-color: var(--warn); color: var(--warn); }
+  .warn.red { border-color: var(--bad); color: var(--bad); }
   #log {
     font: 13px/1.45 ui-monospace, Menlo, Consolas, monospace; white-space: pre-wrap;
     max-height: 36vh; overflow: auto; margin: 0;
@@ -108,6 +111,7 @@
     <button id="bMark" disabled>Mark</button>
     <button class="blue" id="bCollect" disabled>Collect: off</button>
   </div>
+  <div class="card warn" id="behind" hidden></div>
   <label class="line"><input type="checkbox" id="cFree"> Free space on the pod once saved here</label>
   <div class="line" id="collectLine"></div>
 
@@ -452,8 +456,10 @@ async function collectLoop() {
         if (ans && ans.startsWith('Freed')) freedTo = prefix;
         else log('Free failed: ' + (ans || 'no answer'), 'err');
       }
+      // Data still waiting on the pod: one piece is 16 pages x 20 samples = 1.5 s at 208 Hz.
+      const waitS = Math.round(ready * 16 * 20 / 208);
       showCollect(`Pod: ${ranges.map(([s, a, b]) => `${s}.${a}–${s}.${b}`).join(', ')} · phone has ${ready - missing.length} of ${ready}`
-        + (freedTo ? ` · freed up to ${freedTo}` : ''));
+        + (freedTo ? ` · freed up to ${freedTo}` : '') + ` · waiting on the pod: ${fmtTime(waitS)}`);
       if (!missing.length) { await sleep(2000); continue; }
       const [s, k] = missing[0];
       let n = 1;
@@ -471,6 +477,20 @@ async function fetchRun(s, k, n) {
   while (connected && ended - start < n && Date.now() - lastPieceMs < 3000) {
     await new Promise(res => { wake = res; setTimeout(res, 500); });
   }
+}
+
+function fmtTime(s) { return s < 60 ? `${s} s` : `${Math.floor(s / 60)} min ${String(s % 60).padStart(2, '0')} s`; }
+
+// Orange from 50 %, red from 75 %: the pod stops logging when its flash is full.
+function showBehind(pct) {
+  const el = $('behind');
+  const level = pct >= 75 ? 'red' : pct >= 50 ? 'orange' : null;
+  el.hidden = !level;
+  if (!level) return;
+  el.className = 'card warn ' + level;
+  el.textContent = `Pod flash ${pct} % full: the phone is behind. `
+    + (collecting && freeing ? 'Keep the phone near the pod and this page open: it catches up.'
+                             : 'Turn Collect on (with Free ticked), or the pod stops logging at 100 %.');
 }
 
 function showCollect(text) {
@@ -590,6 +610,7 @@ function onStatus(dv) {
   $('state').textContent = NAMES[podState] || podState;
   $('state').classList.toggle('log', podState === 'LOG');
   $('stateSub').textContent = `Session ${m[2]} · flash ${m[3]} % used · battery ${m[4]} %`;
+  showBehind(+m[3]);
   updateButtons();
 }
 
