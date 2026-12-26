@@ -165,6 +165,7 @@ async function connect() {
   setConn(true);
   log('Connected to ' + (device.name || 'pod'), 'me');
   onStatus(await st.readValue());
+  await sendTime();                 // a reconnect while logging adds a clock point to the log
   keepAwake();
 }
 
@@ -192,12 +193,19 @@ function setConn(on, text) {
 }
 
 // ---------- commands ----------
-async function send(cmd) {
-  if (!cmdChar) return;
-  if (/^erase\b/i.test(cmd) && !confirm('Delete ALL sessions on the pod?')) return;
+async function write(cmd) {
   log('> ' + cmd, 'me');
   try { await cmdChar.writeValueWithResponse(new TextEncoder().encode(cmd)); }
   catch (e) { log('Send failed: ' + e.message, 'err'); }
+}
+// The pod has no clock: give it the phone's (fw 0.2.2+). It saves it in the log
+// at Start and Stop, so the log can be lined up with the watch afterwards.
+async function sendTime() { if (cmdChar) await write('time ' + Date.now()); }
+async function send(cmd) {
+  if (!cmdChar) return;
+  if (/^erase\b/i.test(cmd) && !confirm('Delete ALL sessions on the pod?')) return;
+  if (/^\s*(start|stop)\b/i.test(cmd)) await sendTime();
+  await write(cmd);
 }
 document.querySelectorAll('[data-cmd]').forEach(b => b.onclick = () => send(b.dataset.cmd));
 $('bOff').onclick = () => {
