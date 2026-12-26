@@ -1,0 +1,142 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+<title>ShoePod dev: save a file</title>
+<!--
+  Test page for the buffered transfer work (roadmap milestone 2).
+  Step 0: can this browser (Bluefy on iPhone) save a big file from a web page?
+  It makes a 10 MB test file in the page (no Bluetooth) and offers it through
+  the share menu and through a download link.
+
+  The bytes follow a fixed pattern, byte k = k % 251, so the copy that reaches
+  the laptop can be checked byte by byte.
+-->
+<style>
+  :root {
+    color-scheme: light;
+    --page: #f4f4f2; --surface-1: #ffffff; --border: #e2e2de;
+    --text-primary: #191919; --text-secondary: #666666;
+    --good: #0a7d24; --warn: #b35c00; --bad: #c62828; --mark: #257de0;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      color-scheme: dark;
+      --page: #111111; --surface-1: #191919; --border: #2c2c2c;
+      --text-primary: #efefef; --text-secondary: #9c9c9c;
+      --good: #3cc461; --warn: #f0a040; --bad: #ff6b6b; --mark: #338ced;
+    }
+  }
+  * { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; }
+  body {
+    margin: 0; padding: 14px; background: var(--page); color: var(--text-primary);
+    font: 16px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  main { max-width: 520px; margin: 0 auto; display: grid; gap: 12px; }
+  h1 { font-size: 20px; margin: 0; }
+  .card { background: var(--surface-1); border: 1px solid var(--border); border-radius: 12px; padding: 12px 14px; }
+  .sub { font-size: 14px; color: var(--text-secondary); }
+  button, a.btn {
+    display: block; width: 100%; text-align: center; text-decoration: none;
+    font: inherit; font-size: 20px; font-weight: 650; border: 0; border-radius: 14px;
+    padding: 20px 10px; color: #fff; cursor: pointer; touch-action: manipulation;
+  }
+  #bShare { background: var(--mark); }
+  #aDownload { background: var(--good); }
+  button:disabled, a.btn.off { opacity: .35; pointer-events: none; }
+  table { width: 100%; border-collapse: collapse; font-size: 14px; }
+  td { padding: 3px 0; vertical-align: top; }
+  td:last-child { text-align: right; font-variant-numeric: tabular-nums; }
+  .yes { color: var(--good); } .no { color: var(--bad); }
+  #log {
+    font: 13px/1.45 ui-monospace, Menlo, Consolas, monospace; white-space: pre-wrap;
+    margin: 0; max-height: 40vh; overflow: auto;
+  }
+  #log .err { color: var(--warn); }
+</style>
+</head>
+<body>
+<main>
+  <h1>ShoePod dev: save a file</h1>
+  <div class="sub">
+    Step 0 test, no Bluetooth needed. The page makes a <b id="sizeText">10 MB</b> test file
+    named <b id="nameText"></b>. Try both buttons.
+  </div>
+
+  <button id="bShare" disabled>1. Share menu (Save to Files)</button>
+  <a class="btn off" id="aDownload">2. Download link</a>
+
+  <div class="card">
+    <table id="info"></table>
+  </div>
+
+  <div class="card"><pre id="log"></pre></div>
+</main>
+
+<script>
+const SIZE = 10 * 1024 * 1024;           // 10 MB, about 40 min of pod data at 208 Hz
+const NAME = 'shoepod-test-10MB.bin';
+const $ = id => document.getElementById(id);
+$('nameText').textContent = NAME;
+$('sizeText').textContent = `${SIZE / 1048576} MB (${SIZE.toLocaleString('en')} bytes)`;
+
+function log(msg, cls) {
+  const d = document.createElement('div');
+  if (cls) d.className = cls;
+  d.textContent = new Date().toLocaleTimeString() + '  ' + msg;
+  $('log').append(d);
+  $('log').scrollTop = $('log').scrollHeight;
+}
+function info(label, ok, text) {
+  const tr = document.createElement('tr');
+  tr.innerHTML = '<td></td><td></td>';
+  tr.children[0].textContent = label;
+  tr.children[1].textContent = text ?? (ok ? 'yes' : 'no');
+  if (ok !== null) tr.children[1].className = ok ? 'yes' : 'no';
+  $('info').append(tr);
+}
+
+// Make the file when the page opens: the share menu must open straight from the
+// tap, with no slow work in between, or iOS refuses it.
+const t0 = performance.now();
+const bytes = new Uint8Array(SIZE);
+for (let k = 0; k < SIZE; k++) bytes[k] = k % 251;
+const file = new File([bytes], NAME, { type: 'application/octet-stream' });
+log(`Test file ready: ${file.size.toLocaleString('en')} bytes in ${Math.round(performance.now() - t0)} ms`);
+
+// What this browser offers (for the later steps too).
+const canShareFiles = !!(navigator.canShare && navigator.canShare({ files: [file] }));
+info('Browser', null, navigator.userAgent.match(/Bluefy\/[\d.]+|CriOS\/[\d.]+|Version\/[\d.]+ (Mobile\/\w+ )?Safari|Chrome\/[\d.]+|Edg\/[\d.]+/)?.[0] || 'unknown');
+info('Web Bluetooth', !!navigator.bluetooth);
+info('Share menu (navigator.share)', !!navigator.share);
+info('Share menu with files', canShareFiles);
+info('Download link (a download)', 'download' in document.createElement('a'));
+info('Page storage (IndexedDB)', !!window.indexedDB);
+if (navigator.storage && navigator.storage.estimate) {
+  navigator.storage.estimate().then(e => info('Storage space for this page', null,
+    e.quota ? `${Math.round(e.quota / 1048576).toLocaleString('en')} MB` : 'unknown'));
+} else info('Storage space for this page', null, 'unknown');
+
+// 1. Share menu
+$('bShare').disabled = !navigator.share;
+$('bShare').onclick = async () => {
+  log('Opening the share menu...');
+  try {
+    await navigator.share({ files: [file], title: NAME });
+    log('Share menu closed: the file was handed over (saved, sent...).');
+  } catch (e) {
+    log(`Share failed: ${e.name}: ${e.message}`, 'err');
+  }
+};
+
+// 2. Download link
+const url = URL.createObjectURL(file);
+$('aDownload').href = url;
+$('aDownload').download = NAME;
+$('aDownload').classList.remove('off');
+$('aDownload').onclick = () => log('Download link tapped. Look for a download prompt, or in Files > Downloads.');
+</script>
+</body>
+</html>
