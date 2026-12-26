@@ -12,8 +12,12 @@
   are finished), fetches the ones it doesn't have with "get s.k n", checks each
   one's CRC-32 and keeps it in this browser's storage (IndexedDB), so a reload
   loses nothing. "Make file" joins a session's pieces into one .bin file,
-  "Save file" opens the share menu (Save to Files). The pod keeps everything:
-  freeing comes in step 5. tools/ will get a converter from .bin to CSV (step 4).
+  "Save file" opens the share menu (Save to Files); tools/pod_bin2csv.py makes
+  the CSV.
+  Step 5: free. Once pieces are saved here (the storage write has finished), the
+  page sends "free s.k" for the last piece of the run it holds from the pod's
+  oldest piece on, and the pod erases those blocks and reuses them. So a log can
+  be longer than the pod's flash while this page collects.
 
   Step 1, still here: the Bluetooth speed test ("speedtest <kB>").
   Packet formats: docs/BLE-interface.md.
@@ -59,7 +63,8 @@
   .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
   .grid2 button { padding: 18px 8px; font-size: 18px; font-weight: 650; border-radius: 14px; }
   .blue { background: var(--mark) !important; border-color: var(--mark) !important; color: #fff !important; }
-  #bCollect { grid-column: 1 / -1; padding: 26px 8px; font-size: 22px; }
+  #bCollect, #bMark { grid-column: 1 / -1; padding: 26px 8px; font-size: 22px; }
+  #bMark { background: transparent; color: var(--text-primary); border-color: var(--border); }
   #bCollect.on { background: var(--good) !important; border-color: var(--good) !important; }
   #bStart { background: var(--good); border-color: var(--good); color: #fff; }
   #bStop  { background: var(--bad);  border-color: var(--bad);  color: #fff; }
@@ -94,14 +99,16 @@
 
   <div class="card">
     <div class="state" id="state">-</div>
-    <div class="sub" id="stateSub">Step 3: collect the log pieces. Press Connect and pick ShoePod.</div>
+    <div class="sub" id="stateSub">Step 5: collect and free the log pieces. Press Connect and pick ShoePod.</div>
   </div>
 
   <div class="grid2">
     <button id="bStart" disabled>Start log</button>
     <button id="bStop" disabled>Stop log</button>
+    <button id="bMark" disabled>Mark</button>
     <button class="blue" id="bCollect" disabled>Collect: off</button>
   </div>
+  <label class="line"><input type="checkbox" id="cFree"> Free space on the pod once saved here</label>
   <div class="line" id="collectLine"></div>
 
   <div class="card">
@@ -140,6 +147,8 @@ let device = null, cmdChar = null, connected = false, wantConnected = false;
 let podState = null, replyBuf = '';
 let test = null;            // the running speed test
 let collecting = localStorage.getItem('collect') === '1', collectRunning = false;
+let freeing = localStorage.getItem('free') !== '0';        // on unless turned off
+let freedTo = null;                                        // "s.k" last freed (this connection)
 
 if (!navigator.bluetooth) { log('No Web Bluetooth here: open this page in Bluefy (iPhone) or Chrome/Edge.', 'err'); $('bConnect').disabled = true; }
 
@@ -150,6 +159,7 @@ if (!navigator.bluetooth) { log('No Web Bluetooth here: open this page in Bluefy
 // =====================================================================
 let db = null;
 const sessions = new Map();     // uid -> { uid, logId, s, have: Set(k), clockMs, firstSeen }
+const saving = new Set();       // "uid/k" pieces whose storage write has not finished yet
 let file = null;                // { uid, file } made by "Make file", for the share menu
 
 function idb(req) { return new Promise((res, rej) => { req.onsuccess = () => res(req.result); req.onerror = () => rej(req.error); }); }
@@ -161,7 +171,11 @@ async function openDb() {
   };
   db = await idb(r);
   for (const rec of await idb(db.transaction('sessions').objectStore('sessions').getAll())) {
-    sessions.set(rec.uid, { ...rec, have: new Set(rec.have) });
+    sessions.set(rec.uid, { ...rec, have: new Set() });
+  }
+  // Which pieces are kept: from the pieces themselves (keys [uid, k]).
+  for (const [uid, k] of await idb(db.transaction('pieces').objectStore('pieces').getAllKeys())) {
+    if (sessions.has(uid)) sessions.get(uid).have.add(k);
   }
   if ('storage' in navigator && navigator.storage.persist) navigator.storage.persist().catch(() => {});
   renderSessions();
@@ -170,13 +184,21 @@ async function openDb() {
 async function savePiece(logId, s, k, bytes) {
   const uid = `${logId}-${s}`;
   let rec = sessions.get(uid);
+  const isNew = !rec;
   if (!rec) { rec = { uid, logId, s, have: new Set(), clockMs: null, firstSeen: Date.now() }; sessions.set(uid, rec); }
   if (k === 0) rec.clockMs = firstClock(bytes);
-  rec.have.add(k);
-  const t = db.transaction(['pieces', 'sessions'], 'readwrite');
-  t.objectStore('pieces').put({ uid, k, data: bytes.buffer });
-  t.objectStore('sessions').put({ ...rec, have: [...rec.have] });
-  await new Promise((res, rej) => { t.oncomplete = res; t.onerror = () => rej(t.error); t.onabort = () => rej(t.error); });
+  const key = `${uid}/${k}`;
+  saving.add(key);
+  try {
+    const t = db.transaction(['pieces', 'sessions'], 'readwrite');
+    t.objectStore('pieces').put({ uid, k, data: bytes.buffer });
+    if (isNew || k === 0) {       // the session record: only when new, or with piece 0's clock time
+      const { have, ...meta } = rec;
+      t.objectStore('sessions').put(meta);
+    }
+    await new Promise((res, rej) => { t.oncomplete = res; t.onerror = () => rej(t.error); t.onabort = () => rej(t.error); });
+    rec.have.add(k);              // only now: the pod may free what is in "have"
+  } finally { saving.delete(key); }
   renderSoon();
 }
 
@@ -258,7 +280,7 @@ async function shareFile() {
 
 async function deleteSession(uid) {
   const rec = sessions.get(uid);
-  if (!confirm(`Delete session ${rec.s} from this phone? (The pod keeps its own copy until it is freed.)`)) return;
+  if (!confirm(`Delete session ${rec.s} from this phone? (If it was freed on the pod, this is the only copy: save the file first.)`)) return;
   const t = db.transaction(['pieces', 'sessions'], 'readwrite');
   t.objectStore('pieces').delete(IDBKeyRange.bound([uid, 0], [uid, Infinity]));
   t.objectStore('sessions').delete(uid);
@@ -309,6 +331,7 @@ async function connect() {
   onStatus(await st.readValue());
   await sendTime();
   try { if ('wakeLock' in navigator) await navigator.wakeLock.request('screen'); } catch { /* not allowed */ }
+  freedTo = null;
   if (collecting) collectLoop();
 }
 
@@ -337,6 +360,7 @@ function updateButtons() {
   $('bSpeed200').disabled = $('bSpeed1000').disabled = !connected || !!test || collecting;
   $('bStart').disabled = !connected || logging;
   $('bStop').disabled = !connected || !logging;
+  $('bMark').disabled = !connected || !logging;
   $('bCollect').disabled = !connected && !collecting;
   $('bCollect').textContent = collecting ? 'Collect: on' : 'Collect: off';
   $('bCollect').classList.toggle('on', collecting);
@@ -353,6 +377,7 @@ async function write(cmd, quiet) {
 async function sendTime() { if (cmdChar) await write('time ' + Date.now()); }
 $('bStart').onclick = async () => { await sendTime(); await write('start'); };
 $('bStop').onclick = async () => { await sendTime(); await write('stop'); };
+$('bMark').onclick = () => write('mark');
 
 // A reply line we wait for (the "pieces" answer); these lines are not shown.
 let waitLine = null;
@@ -390,6 +415,9 @@ $('bCollect').onclick = () => {
   if (!collecting) $('collectLine').textContent = 'Collect is off.';
 };
 
+$('cFree').checked = freeing;
+$('cFree').onchange = () => { freeing = $('cFree').checked; localStorage.setItem('free', freeing ? '1' : '0'); };
+
 let podLogId = null;              // from the last "pieces" answer
 const inbox = new Map();          // "s.k" -> { buf, bytes } while a piece arrives
 let ended = 0, badPieces = 0, notHere = 0, lastPieceMs = 0, wake = null;
@@ -407,12 +435,25 @@ async function collectLoop() {
       podLogId = m[1];
       // Missing pieces, oldest first; fetch the first run of up to 32 in a row.
       const missing = [];
-      let ready = 0;
+      let ready = 0, prefix = null, inPrefix = true;
       for (const [s, a, b] of ranges) {
         const rec = sessions.get(`${podLogId}-${s}`);
-        for (let k = a; k <= b; k++) { ready++; if (!rec || !rec.have.has(k)) missing.push([s, k]); }
+        for (let k = a; k <= b; k++) {
+          ready++;
+          const saved = rec && rec.have.has(k);
+          if (saved && inPrefix) prefix = `${s}.${k}`;     // saved, with all older pieces saved too
+          else inPrefix = false;
+          if (!saved && !saving.has(`${podLogId}-${s}/${k}`)) missing.push([s, k]);
+        }
       }
-      showCollect(`Pod: ${ranges.map(([s, a, b]) => `${s}.${a}–${s}.${b}`).join(', ')} · phone has ${ready - missing.length} of ${ready}`);
+      // Free on the pod what this phone holds, from the pod's oldest piece on.
+      if (freeing && prefix && prefix !== freedTo) {
+        const ans = await askLine('free ' + prefix, /^(Freed|Use: free|Old log)/);
+        if (ans && ans.startsWith('Freed')) freedTo = prefix;
+        else log('Free failed: ' + (ans || 'no answer'), 'err');
+      }
+      showCollect(`Pod: ${ranges.map(([s, a, b]) => `${s}.${a}–${s}.${b}`).join(', ')} · phone has ${ready - missing.length} of ${ready}`
+        + (freedTo ? ` · freed up to ${freedTo}` : ''));
       if (!missing.length) { await sleep(2000); continue; }
       const [s, k] = missing[0];
       let n = 1;
