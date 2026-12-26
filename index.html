@@ -5,20 +5,24 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
 <title>ShoePod remote</title>
 <!--
-  Phone remote for the shoe pod: send commands over Bluetooth, see the pod's
-  replies, and collect the log. No live sensor values. Works in Chrome/Edge
-  (laptop, Android) and in the Bluefy browser on iPhone (Safari has no Web
-  Bluetooth). Needs pod firmware 0.3.0 to collect; older firmware still takes
-  the commands.
+  Simple phone remote for the shoe pod: Start, Stop, Mark, and the log kept on
+  the phone. Works in the Bluefy browser on iPhone (Safari has no Web Bluetooth)
+  and in Chrome/Edge (laptop, Android). Needs pod firmware 0.3.0 or newer.
+  The full version for development (command box, replies, switches, speed
+  test) is tools/dev.html, on the laptop only.
 
-  Collect (fw 0.3.0+): while connected, the page asks the pod "pieces" (which
+  While connected, the page always collects: it asks the pod "pieces" (which
   4 KB pieces of the log are finished), fetches the ones it doesn't have with
   "get s.k n", checks each one's CRC-32 and keeps it in this browser's storage
-  (IndexedDB), so a reload or a lost link loses nothing. With "Free" ticked it
-  then sends "free s.k" and the pod reuses that flash, so a log can be longer
-  than the pod's flash (about 13 min at 208 Hz) while this page collects.
-  "Make file" joins a session's pieces into one .bin file, "Save file" opens the
-  share menu (Save to Files); tools/pod_bin2csv.py makes the CSV.
+  (IndexedDB), so a reload or a lost link loses nothing. Then it sends
+  "free s.k" and the pod reuses that flash, so a log can be longer than the
+  pod's flash (about 13 min at 208 Hz). If the link drops, it keeps trying to
+  reconnect until the pod is back.
+
+  Once a session is fully on the phone, the page joins its pieces into one
+  .bin file; Save opens the share menu (Save to Files), or downloads it where
+  the browser can't share a .bin (Chrome on a laptop). tools/pod_bin2csv.py
+  makes the CSV.
 
   Clock: the page sends the phone's clock ("time <ms>") at connect, Start, Stop
   and every minute, so the log can be lined up with the watch afterwards.
@@ -68,56 +72,35 @@
   .state .timer { font-size: 30px; font-weight: 650; font-variant-numeric: tabular-nums; margin-left: auto; }
   .sub { font-size: 14px; color: var(--text-secondary); }
 
+  .warn { font-weight: 650; border-width: 2px; }
+  .warn.orange { border-color: var(--warn); color: var(--warn); }
+  .warn.red { border-color: var(--bad); color: var(--bad); }
+
   .big { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
   .big button { padding: 22px 10px; font-size: 22px; font-weight: 650; border-radius: 14px; }
   #bStart { background: var(--good); border-color: var(--good); color: #fff; }
   #bStop  { background: var(--bad);  border-color: var(--bad);  color: #fff; }
   #bMark  { grid-column: 1 / -1; padding: 44px 10px; font-size: 30px; background: var(--mark); border-color: var(--mark); color: #fff; }
   #bMark:active:not(:disabled) { filter: brightness(1.25); }
-
-  .collect { display: grid; gap: 8px; }
-  #bCollect { padding: 14px 10px; font-size: 18px; font-weight: 650; border-radius: 12px;
-              background: transparent; color: var(--text-primary); border-color: var(--border); }
-  #bCollect.on { background: var(--good); border-color: var(--good); color: #fff; }
-  .line { font-size: 14px; color: var(--text-secondary); font-variant-numeric: tabular-nums; min-height: 1.4em; }
-  .warn { font-weight: 650; border-width: 2px; }
-  .warn.orange { border-color: var(--warn); color: var(--warn); }
-  .warn.red { border-color: var(--bad); color: var(--bad); }
+  .note { font-size: 14px; color: var(--text-secondary); text-align: center; min-height: 1.4em; margin-top: -4px; }
 
   .sess { display: grid; grid-template-columns: 1fr auto; gap: 6px 10px; align-items: center; padding: 8px 0; border-top: 1px solid var(--border); }
   .sess:first-of-type { border-top: 0; }
   .sess .name { font-weight: 650; }
   .sess .btns { display: flex; gap: 6px; }
-  .sess .btns button { padding: 8px 10px; font-size: 15px; }
+  .sess .btns button { padding: 8px 12px; font-size: 15px; }
   .sess .btns .save { background: var(--mark); border-color: var(--mark); color: #fff; }
 
-  .row { display: flex; gap: 8px; flex-wrap: wrap; }
-  .row button { flex: 1; }
-  form.row input {
-    font: inherit; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--border);
-    background: var(--surface-1); color: var(--text-primary); min-width: 0; flex: 3;
-  }
-  #log {
-    font: 13px/1.45 ui-monospace, Menlo, Consolas, monospace; white-space: pre-wrap;
-    max-height: 42vh; overflow: auto; margin: 0;
-  }
-  #log .me { color: var(--text-secondary); }
-  #log .err { color: var(--warn); }
-  .warnbox { border-color: var(--warn); }
+  #bOff { justify-self: center; font-size: 14px; padding: 8px 14px; }
 </style>
 </head>
 <body>
 <main>
   <header>
-    <h1>ShoePod remote</h1>
+    <h1>ShoePod</h1>
     <span class="conn"><span class="dot" id="dot"></span><span id="connText">Not connected</span></span>
     <button id="bConnect">Connect</button>
   </header>
-
-  <div class="card warnbox" id="noBt" hidden>
-    This browser has no Bluetooth for web pages. On iPhone, open this page in the free
-    <b>Bluefy</b> app (Safari can't). On a laptop or Android, use <b>Chrome</b> or <b>Edge</b>.
-  </div>
 
   <div class="card">
     <div class="state">
@@ -127,38 +110,21 @@
     <div class="sub" id="stateSub">Press Connect and pick ShoePod.</div>
   </div>
 
+  <div class="card warn" id="warn" hidden></div>
+
   <div class="big">
-    <button id="bStart" data-cmd="start" disabled>Start</button>
-    <button id="bStop" data-cmd="stop" disabled>Stop</button>
-    <button id="bMark" data-cmd="mark" disabled>Mark</button>
+    <button id="bStart" disabled>Start</button>
+    <button id="bStop" disabled>Stop</button>
+    <button id="bMark" disabled>Mark</button>
   </div>
-
-  <div class="card warn" id="behind" hidden></div>
-
-  <div class="card collect">
-    <button id="bCollect" disabled>Collect: off</button>
-    <label class="line"><input type="checkbox" id="cFree"> Free space on the pod once saved here</label>
-    <div class="line" id="collectLine"></div>
-  </div>
+  <div class="note" id="note"></div>
 
   <div class="card">
     <h2>On this phone</h2>
     <div id="sessions"><div class="sub">No log saved here yet.</div></div>
   </div>
 
-  <div class="row">
-    <button class="ghost" data-cmd="status" disabled>Status</button>
-    <button class="ghost" data-cmd="list" disabled>List</button>
-    <button class="ghost" data-cmd="help" disabled>Help</button>
-    <button class="ghost" id="bOff" disabled>Turn off</button>
-  </div>
-
-  <form class="row" id="cmdForm">
-    <input type="text" id="cmdInput" placeholder="any command, e.g. rate 104" autocapitalize="none" autocorrect="off" spellcheck="false" disabled>
-    <button id="cmdSend" disabled>Send</button>
-  </form>
-
-  <div class="card"><pre id="log"></pre></div>
+  <button class="ghost" id="bOff" disabled>Turn off the pod</button>
 </main>
 
 <script>
@@ -172,13 +138,31 @@ const PIECE = 4096;
 
 const $ = id => document.getElementById(id);
 const sleep = ms => new Promise(r => setTimeout(r, ms));
-let device = null, cmdChar = null, connected = false, wantConnected = false, hasData = false;
-let podState = null, logStartMs = null, marks = 0, replyBuf = '';
-let collecting = localStorage.getItem('collect') !== '0', collectRunning = false;   // on unless turned off
-let freeing = localStorage.getItem('free') !== '0';                                  // on unless turned off
-let freedTo = null;                                                                  // "s.k" last freed (this connection)
+const mmss = s => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+function fmtTime(s) { return s < 60 ? `${s} s` : `${Math.floor(s / 60)} min ${String(s % 60).padStart(2, '0')} s`; }
+const pieceSec = n => Math.round(n * 16 * 20 / 208);   // one piece = 16 pages x 20 samples = 1.5 s at 208 Hz
 
-if (!navigator.bluetooth) { $('noBt').hidden = false; $('bConnect').disabled = true; }
+let device = null, cmdChar = null, connected = false, wantConnected = false, hasData = false;
+let reconnecting = false, lostAtMs = null;
+let podState = null, podSession = null, lastPct = null, battery = null, podFault = false;
+let logStartMs = null, marks = 0;
+let collectRunning = false, collectText = '', freedTo = null, podLogId = null;
+let problem = null;              // a lasting problem (no Bluetooth, no storage): shown in the warning box
+let fwProblem = null;            // the pod's firmware is too old to send its log
+
+if (!navigator.bluetooth) {
+  problem = 'This browser has no Bluetooth for web pages. On iPhone, open this page in the free Bluefy app (Safari can\'t). On a laptop or Android, use Chrome or Edge.';
+  $('bConnect').disabled = true;
+}
+
+// One short message under the buttons, for a few seconds (the pod's answer to
+// Start, Stop and Mark, or something that went wrong).
+let noteTimer = null;
+function showNote(text) {
+  $('note').textContent = text;
+  clearTimeout(noteTimer);
+  noteTimer = setTimeout(() => { $('note').textContent = ''; }, 10000);
+}
 
 // =====================================================================
 // Phone storage (IndexedDB): pieces keyed [uid, k]; one record per session.
@@ -186,9 +170,11 @@ if (!navigator.bluetooth) { $('noBt').hidden = false; $('bConnect').disabled = t
 // new session 1 never mixes with an old one.
 // =====================================================================
 let db = null;
-const sessions = new Map();     // uid -> { uid, logId, s, have: Set(k), clockMs, firstSeen }
+const sessions = new Map();     // uid -> { uid, logId, s, have: Set(k), clockMs, firstSeen, savedPieces }
+                                // savedPieces: pieces in the last file handed to the share menu
 const saving = new Set();       // "uid/k" pieces whose storage write has not finished yet
-let file = null;                // { uid, file } made by "Make file", for the share menu
+const onPod = new Map();        // uid -> pieces finished on the pod and not on this phone yet
+const files = new Map();        // uid -> { pieces, file }: the session joined into one .bin, ready for Save
 
 function idb(req) { return new Promise((res, rej) => { req.onsuccess = () => res(req.result); req.onerror = () => rej(req.error); }); }
 async function openDb() {
@@ -207,7 +193,12 @@ async function openDb() {
   }
   if ('storage' in navigator && navigator.storage.persist) navigator.storage.persist().catch(() => {});
   renderSessions();
-  if (collecting && connected) collectLoop();
+  if (connected) collectLoop();
+}
+
+function saveMeta(rec) {
+  const { have, ...meta } = rec;
+  db.transaction('sessions', 'readwrite').objectStore('sessions').put(meta);
 }
 
 // Pieces wait here and are saved together, in one storage write: one write per
@@ -242,7 +233,7 @@ async function flushSaves() {
         await new Promise((res, rej) => { t.oncomplete = res; t.onerror = () => rej(t.error); t.onabort = () => rej(t.error); });
         for (const p of batch) p.rec.have.add(p.k);  // only now: the pod may free what is in "have"
       } catch (e) {
-        log(`Could not save ${batch.length} pieces (they will be asked again): ${e.message}`, 'err');
+        console.warn(`Could not save ${batch.length} pieces (they will be asked again)`, e);
       } finally {
         for (const p of batch) saving.delete(`${p.uid}/${p.k}`);
       }
@@ -260,84 +251,139 @@ function firstClock(bytes) {
   return null;
 }
 
-let renderTimer = null;
-function renderSoon() { if (!renderTimer) renderTimer = setTimeout(() => { renderTimer = null; renderSessions(); }, 500); }
-
 function sessName(rec) {
   const d = new Date(rec.clockMs || rec.firstSeen);
   const pad = n => String(n).padStart(2, '0');
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}_${pad(d.getHours())}${pad(d.getMinutes())}`;
 }
 
-function fmtTime(s) { return s < 60 ? `${s} s` : `${Math.floor(s / 60)} min ${String(s % 60).padStart(2, '0')} s`; }
+// =====================================================================
+// Sessions on this phone: logging -> fetching the rest -> ready to Save
+// =====================================================================
+// 'away': the pod was logging this session or still had pieces of it when the
+// link was lost. It can be saved, but the end may still be on the pod.
+function sessState(rec) {
+  const logging = podState === 'LOG' && rec.logId === podLogId && rec.s === podSession;
+  if (logging || onPod.get(rec.uid)) return !connected ? 'away' : logging ? 'logging' : 'fetching';
+  return 'ready';
+}
+const canSave = st => st === 'ready' || st === 'away';
 
-function renderSessions() {
+let renderTimer = null;
+function renderSoon() { if (!renderTimer) renderTimer = setTimeout(() => { renderTimer = null; renderSessions(); }, 500); }
+
+function renderSessions(build = true) {
   const box = $('sessions');
   box.textContent = '';
   const list = [...sessions.values()].sort((a, b) => b.firstSeen - a.firstSeen);
   if (!list.length) { box.innerHTML = '<div class="sub">No log saved here yet.</div>'; return; }
   for (const rec of list) {
-    const n = rec.have.size, max = n ? Math.max(...rec.have) : -1;
-    const gaps = max + 1 - n;
+    const n = rec.have.size, gaps = n ? Math.max(...rec.have) + 1 - n : 0;
+    const st = sessState(rec), f = files.get(rec.uid);
+    const ready = canSave(st) && f && f.pieces === n;
+    const saved = rec.savedPieces === n && n > 0;
+    let text = fmtTime(pieceSec(n));
+    if (st === 'logging') text += ' so far · logging';
+    else if (st === 'fetching') text += ` · fetching the rest from the pod (${fmtTime(pieceSec(onPod.get(rec.uid)))})`;
+    else {
+      if (st === 'away') text += ' · the rest may still be on the pod: connect to fetch it';
+      if (gaps) text += ` · ${gaps} pieces missing`;
+      if (!rec.have.has(0)) text += ' · start missing';
+      text += saved ? ' · saved ✓' : ' · not saved yet';
+    }
     const row = document.createElement('div');
     row.className = 'sess';
     const info = document.createElement('div');
     info.innerHTML = '<div class="name"></div><div class="sub"></div>';
     info.children[0].textContent = `Session ${rec.s} · ${sessName(rec).replace('_', ' ')}`;
-    info.children[1].textContent = `about ${fmtTime(Math.round(n * 16 * 20 / 208))} at 208 Hz, ${(n * PIECE / 1048576).toFixed(1)} MB`
-      + (gaps ? ` · ${gaps} pieces missing` : '') + (rec.have.has(0) ? '' : ' · start missing');
+    info.children[1].textContent = text;
     const btns = document.createElement('div');
     btns.className = 'btns';
-    const bMake = document.createElement('button');
-    if (file && file.uid === rec.uid) {
-      bMake.textContent = 'Save file';
-      bMake.className = 'save';
-      bMake.onclick = () => shareFile();
-    } else {
-      bMake.textContent = 'Make file';
-      bMake.onclick = () => makeFile(rec.uid);
+    if (canSave(st)) {
+      const bSave = document.createElement('button');
+      bSave.textContent = ready ? 'Save' : 'Preparing…';
+      bSave.disabled = !ready;
+      bSave.className = saved ? 'ghost' : 'save';
+      bSave.onclick = () => saveFile(rec.uid);
+      const bDel = document.createElement('button');
+      bDel.textContent = 'Delete';
+      bDel.className = 'ghost';
+      bDel.onclick = () => deleteSession(rec.uid);
+      btns.append(bSave, bDel);
     }
-    const bDel = document.createElement('button');
-    bDel.textContent = 'Delete';
-    bDel.className = 'ghost';
-    bDel.onclick = () => deleteSession(rec.uid);
-    btns.append(bMake, bDel);
     row.append(info, btns);
     box.append(row);
   }
+  if (build) buildFiles();
 }
 
-// Two taps: the share menu must open straight from a tap, and reading many
-// pieces from storage takes too long for that.
-async function makeFile(uid) {
-  const rec = sessions.get(uid);
-  const all = await idb(db.transaction('pieces').objectStore('pieces')
-    .getAll(IDBKeyRange.bound([uid, 0], [uid, Infinity])));
-  all.sort((a, b) => a.k - b.k);
-  const missing = all.length ? all[all.length - 1].k + 1 - all.length : 0;
-  if (missing) log(`Session ${rec.s}: ${missing} pieces missing in the middle; the file has gaps there.`, 'err');
-  const name = `shoepod_${sessName(rec)}_s${rec.s}.bin`;
-  file = { uid, file: new File(all.map(p => p.data), name, { type: 'application/octet-stream' }) };
-  log(`File ready: ${name}, ${file.file.size.toLocaleString('en')} bytes. Tap Save file.`, 'me');
-  renderSessions();
-}
-
-async function shareFile() {
+// Join each ready session's pieces into one file ahead of time: the share menu
+// must open straight from the tap on Save, and reading many pieces from storage
+// takes too long for that.
+let building = false, buildAgain = false;
+async function buildFiles() {
+  if (!db) return;
+  if (building) { buildAgain = true; return; }
+  building = true;
   try {
-    await navigator.share({ files: [file.file], title: file.file.name });
-    log('Share menu closed: file handed over.', 'me');
-  } catch (e) { log(`Share failed: ${e.name}: ${e.message}`, 'err'); }
+    do {
+      buildAgain = false;
+      for (const rec of sessions.values()) {
+        if (!canSave(sessState(rec)) || !rec.have.size) { files.delete(rec.uid); continue; }
+        const f = files.get(rec.uid);
+        if (f && f.pieces === rec.have.size) continue;
+        const all = await idb(db.transaction('pieces').objectStore('pieces')
+          .getAll(IDBKeyRange.bound([rec.uid, 0], [rec.uid, Infinity])));
+        all.sort((a, b) => a.k - b.k);
+        const name = `shoepod_${sessName(rec)}_s${rec.s}.bin`;
+        files.set(rec.uid, { pieces: all.length, file: new File(all.map(p => p.data), name, { type: 'application/octet-stream' }) });
+        buildAgain = true;                 // show it, and check again (more may have come in meanwhile)
+      }
+      if (buildAgain) renderSessions(false);
+    } while (buildAgain);
+  } finally { building = false; }
+}
+
+async function saveFile(uid) {
+  const f = files.get(uid), rec = sessions.get(uid);
+  if (!f || !rec || f.pieces !== rec.have.size) { renderSessions(); return; }   // changed since: rebuilt first
+  try {
+    // The share menu where the browser takes a .bin (Bluefy on the iPhone, whose
+    // download link does nothing). Chrome on a laptop refuses .bin files there
+    // ("NotAllowedError: Permission denied"): a normal download instead.
+    if (navigator.share && (!navigator.canShare || navigator.canShare({ files: [f.file] }))) {
+      await navigator.share({ files: [f.file], title: f.file.name });
+    } else {
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(f.file);
+      a.download = f.file.name;
+      document.body.append(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+      showNote(`Downloaded ${f.file.name}.`);
+    }
+    rec.savedPieces = f.pieces;          // remembered, so Delete can tell if the saved file was complete
+    saveMeta(rec);
+    renderSessions();
+  } catch (e) {
+    if (e.name !== 'AbortError') showNote(`Save failed: ${e.message}`);   // AbortError: share menu closed
+  }
 }
 
 async function deleteSession(uid) {
-  const rec = sessions.get(uid);
-  if (!confirm(`Delete session ${rec.s} from this phone? (If it was freed on the pod, this is the only copy: save the file first.)`)) return;
+  const rec = sessions.get(uid), n = rec.have.size;
+  const msg = rec.savedPieces >= n
+    ? `Delete session ${rec.s} from this phone? You saved its file.`
+    : `Session ${rec.s} is NOT saved${rec.savedPieces ? ' (the file you saved is short: save it again)' : ''}.`
+      + ` The pod may have freed it already, then this phone has the only copy.\n\nDelete it anyway?`;
+  if (!confirm(msg)) return;
   const t = db.transaction(['pieces', 'sessions'], 'readwrite');
   t.objectStore('pieces').delete(IDBKeyRange.bound([uid, 0], [uid, Infinity]));
   t.objectStore('sessions').delete(uid);
   await new Promise(res => { t.oncomplete = res; });
   sessions.delete(uid);
-  if (file && file.uid === uid) file = null;
+  files.delete(uid);
   renderSessions();
 }
 
@@ -345,6 +391,7 @@ async function deleteSession(uid) {
 // Bluetooth connection
 // =====================================================================
 $('bConnect').onclick = async () => {
+  if (reconnecting) { wantConnected = false; try { device.gatt.disconnect(); } catch { } return; }   // "Stop trying"
   if (connected) { wantConnected = false; device.gatt.disconnect(); return; }
   try {
     if (!device) {
@@ -356,8 +403,12 @@ $('bConnect').onclick = async () => {
     }
     wantConnected = true;
     await connect();
-  } catch (e) { log('Connect failed: ' + e.message, 'err'); setConn(false); }
+  } catch (e) { showNote('Connect failed: ' + e.message + pairHint(e)); setConn(false); }
 };
+// fw 0.3.1+: commands, Reply and Data need pairing with the pod's 6-digit PIN.
+const pairHint = e => /auth|encrypt|secur|pair/i.test(e.message)
+  ? ' The pod is locked: pair with its 6-digit PIN when asked (plug the pod into USB and send "pin" to see it).' : '';
+
 
 async function connect() {
   setConn(false, 'Connecting...');
@@ -367,23 +418,19 @@ async function connect() {
   const st = await svc.getCharacteristic(STATUS);
   st.addEventListener('characteristicvaluechanged', e => onStatus(e.target.value));
   await st.startNotifications();
-  let rep = null;
-  try { rep = await svc.getCharacteristic(REPLY); }
-  catch { log('This pod firmware sends no replies (status line only). Flash the new firmware to see replies.', 'err'); }
+  let rep = null, data = null;
+  try { rep = await svc.getCharacteristic(REPLY); data = await svc.getCharacteristic(DATA); } catch { }
+  hasData = !!(data && rep);
+  fwProblem = hasData ? null : 'This pod\'s firmware can\'t send its log to the phone: flash fw 0.3.0 or newer.';
   if (rep) {
     rep.addEventListener('characteristicvaluechanged', e => onReply(e.target.value));
     await rep.startNotifications();
   }
-  let data = null;
-  try { data = await svc.getCharacteristic(DATA); }
-  catch { if (rep) log('This pod firmware cannot send its log to the phone: flash fw 0.3.0 to collect.', 'err'); }
-  hasData = !!(data && rep);
   if (data) {
     data.addEventListener('characteristicvaluechanged', e => onData(e.target.value));
     await data.startNotifications();
   }
   setConn(true);
-  log('Connected to ' + (device.name || 'pod'), 'me');
   onStatus(await st.readValue());
   await sendTime();                 // a reconnect while logging adds a clock point to the log
   // That one is often late (up to 0.3 s on an iPhone, while the link settles):
@@ -391,48 +438,55 @@ async function connect() {
   lastTimeMs = Date.now() - 55000;
   keepAwake();
   freedTo = null;
-  if (collecting) collectLoop();
+  collectLoop();
 }
 
-// The phone can drop the link (screen off, out of range). The pod keeps
-// logging on its own; try to reconnect a few times.
+// The phone can drop the link (screen off, out of range). The pod keeps logging
+// on its own, and the phone keeps trying until the pod is back or "Stop trying"
+// is pressed: every 1.5 s at first, then every 5 s.
 async function onDisconnected() {
   setConn(false);
-  if (!wantConnected) { log('Disconnected.', 'me'); return; }
-  log('Link lost. The pod keeps logging. Reconnecting...', 'err');
-  for (let i = 0; i < 5 && wantConnected; i++) {
-    await sleep(1500);
-    try { await connect(); return; } catch (e) { /* try again */ }
+  if (!wantConnected || reconnecting) return;   // a failed try can end like this: the loop below goes on
+  reconnecting = true; lostAtMs = Date.now();
+  setConn(false, 'Reconnecting...');            // the button becomes "Stop trying"
+  showWarn();
+  for (let tries = 0; wantConnected; tries++) {
+    await sleep(tries < 5 ? 1500 : 5000);
+    if (!wantConnected) break;
+    try { await connect(); break; } catch (e) { setConn(false, `Reconnecting (try ${tries + 1})...`); }
   }
-  setConn(false);
-  log('Could not reconnect: press Reconnect.', 'err');
+  reconnecting = false;
+  lostAtMs = null;
+  if (!connected) setConn(false);
+  showWarn();
 }
 
 function setConn(on, text) {
   connected = on;
   $('dot').classList.toggle('on', on);
   $('connText').textContent = text || (on ? 'Connected' : 'Not connected');
-  $('bConnect').textContent = on ? 'Disconnect' : (device ? 'Reconnect' : 'Connect');
-  document.querySelectorAll('[data-cmd], #bOff, #cmdInput, #cmdSend').forEach(b => b.disabled = !on);
+  $('bConnect').textContent = on ? 'Disconnect' : reconnecting ? 'Stop trying' : (device ? 'Reconnect' : 'Connect');
+  $('bOff').disabled = !on;
   updateButtons();
+  renderSoon();
 }
 
 // =====================================================================
 // Commands and replies
 // =====================================================================
-async function write(cmd, quiet) {
-  if (!quiet) log('> ' + cmd, 'me');
+async function write(cmd) {
   try { await cmdChar.writeValueWithResponse(new TextEncoder().encode(cmd)); return true; }
-  catch (e) { log(`Send failed (${cmd}): ${e.message}`, 'err'); return false; }
+  catch (e) { console.warn(`Send failed (${cmd})`, e); return false; }
 }
+
 // The pod has no clock: give it the phone's (fw 0.2.2+). It saves it in the log
 // at Start and Stop, and every minute (below), so the log can be lined up with
 // the watch afterwards.
 let lastTimeMs = 0;
-async function sendTime() { if (cmdChar) { lastTimeMs = Date.now(); await write('time ' + Date.now()); } }
+async function sendTime() { if (cmdChar) { lastTimeMs = Date.now(); await askLine('time ' + Date.now(), /^Clock /, 3000); } }
 // One "time" a minute while connected, so the CSV tools can follow the pod's clock
-// through a long log. The answer is not shown. While collecting it goes in turn
-// with the piece requests (collectLoop), so it is not held up behind data.
+// through a long log. It goes in turn with the piece requests (collectLoop), so it
+// is not held up behind data.
 async function tickTime() {
   if (!connected || !cmdChar || Date.now() - lastTimeMs < 60000) return;
   lastTimeMs = Date.now();
@@ -440,24 +494,22 @@ async function tickTime() {
 }
 setInterval(() => { if (!collectRunning) tickTime(); }, 5000);
 
-async function send(cmd) {
+// A user command: the first line the pod answers is shown under the buttons.
+let noteNext = false;
+async function command(cmd) {
   if (!cmdChar) return;
-  if (/^erase\b/i.test(cmd) && !confirm('Delete ALL sessions on the pod? (Sessions saved on this phone stay here.)')) return;
-  if (/^\s*(start|stop)\b/i.test(cmd)) await sendTime();
-  await write(cmd);
+  if (cmd === 'start' || cmd === 'stop') await sendTime();
+  noteNext = true;
+  if (!(await write(cmd))) { noteNext = false; showNote(`Could not send ${cmd}: try again.`); }
 }
-document.querySelectorAll('[data-cmd]').forEach(b => b.onclick = () => send(b.dataset.cmd));
+$('bStart').onclick = () => command('start');
+$('bStop').onclick = () => command('stop');
+$('bMark').onclick = () => command('mark');
 $('bOff').onclick = () => {
-  if (confirm('Turn the pod off? To turn it on again, plug in USB or press its reset button.')) send('off');
-};
-$('cmdForm').onsubmit = e => {
-  e.preventDefault();
-  const v = $('cmdInput').value.trim();
-  if (v) send(v);
-  $('cmdInput').value = '';
+  if (confirm('Turn the pod off? To turn it on again, plug in USB or press its reset button.')) command('off');
 };
 
-// A reply line the page waits for itself (the "pieces" answer, ...): not shown.
+// A reply line the page waits for itself (the "pieces" answer, ...).
 let waitLine = null;
 // One at a time: the minute clock and the collect loop each wait for their answer.
 let askChain = Promise.resolve();
@@ -465,80 +517,74 @@ function askLine(cmd, re, ms = 5000) {
   const run = askChain.then(() => new Promise(async res => {
     const timer = setTimeout(() => { waitLine = null; res(null); }, ms);
     waitLine = { re, done: line => { clearTimeout(timer); waitLine = null; res(line); } };
-    if (!(await write(cmd, true))) { clearTimeout(timer); waitLine = null; res(null); }
+    if (!(await write(cmd))) { clearTimeout(timer); waitLine = null; res(null); }
   }));
   askChain = run;
   return run;
 }
 
 // Replies: text in pieces, lines end with \n.
+let replyBuf = '';
 function onReply(dv) {
   replyBuf += new TextDecoder().decode(dv);
   let i;
   while ((i = replyBuf.indexOf('\n')) >= 0) {
-    const line = replyBuf.slice(0, i);
+    const line = replyBuf.slice(0, i).trim();
     replyBuf = replyBuf.slice(i + 1);
     if (waitLine && waitLine.re.test(line)) { waitLine.done(line); continue; }
     const m = line.match(/^Marker (\d+)/);
     if (m) { marks = +m[1]; updateButtons(); }
-    log(line);
+    if (noteNext && line) { noteNext = false; showNote(line); }
   }
 }
 
 // =====================================================================
-// Collect: ask which pieces are ready, fetch the missing ones, check, keep,
-// then free them on the pod.
+// Collect (always on while connected): ask which pieces are ready, fetch the
+// missing ones, check, keep, then free them on the pod.
 // =====================================================================
-$('bCollect').onclick = () => {
-  collecting = !collecting;
-  localStorage.setItem('collect', collecting ? '1' : '0');
-  updateButtons();
-  if (collecting && connected) collectLoop();
-  if (!collecting) showCollect('Collect is off: the log stays on the pod (download it over USB).');
-};
-
-$('cFree').checked = freeing;
-$('cFree').onchange = () => { freeing = $('cFree').checked; localStorage.setItem('free', freeing ? '1' : '0'); };
-
-let podLogId = null;              // from the last "pieces" answer
 const inbox = new Map();          // "s.k" -> { buf, bytes } while a piece arrives
-let ended = 0, badPieces = 0, lastPieceMs = 0, wake = null;
+let ended = 0, lastPieceMs = 0, wake = null;
 
 async function collectLoop() {
   if (collectRunning || !hasData || !db) return;
   collectRunning = true;
   try {
-    while (collecting && connected) {
+    while (connected) {
       await tickTime();
       const line = await askLine('pieces', /^Pieces ready/);
       if (line === null) { await sleep(1000); continue; }
       const m = line.match(/\(log ([0-9a-f]+)\)/);
       const ranges = [...line.matchAll(/(\d+)\.(\d+)-\d+\.(\d+)/g)].map(r => [+r[1], +r[2], +r[3]]);
-      if (!m || !ranges.length) { showCollect('Collect is on · nothing new on the pod.'); await sleep(2000); continue; }
-      podLogId = m[1];
+      if (!m || !ranges.length) {
+        if (onPod.size) { onPod.clear(); renderSoon(); }
+        setCollect('phone up to date'); await sleep(2000); continue;
+      }
+      if (podLogId !== m[1]) { podLogId = m[1]; renderSoon(); }
       // Missing pieces, oldest first; fetch the first run of up to 32 in a row.
       const missing = [];
-      let ready = 0, prefix = null, inPrefix = true;
+      let prefix = null, inPrefix = true;
       for (const [s, a, b] of ranges) {
         const rec = sessions.get(`${podLogId}-${s}`);
         for (let k = a; k <= b; k++) {
-          ready++;
           const saved = rec && rec.have.has(k);
           if (saved && inPrefix) prefix = `${s}.${k}`;     // saved, with all older pieces saved too
           else inPrefix = false;
           if (!saved && !saving.has(`${podLogId}-${s}/${k}`)) missing.push([s, k]);
         }
       }
+      const waiting = new Map();
+      for (const [s] of missing) waiting.set(`${podLogId}-${s}`, (waiting.get(`${podLogId}-${s}`) || 0) + 1);
+      if ([...waiting].join() !== [...onPod].join()) {
+        onPod.clear(); for (const [u, n] of waiting) onPod.set(u, n);
+        renderSoon();
+      }
       // Free on the pod what this phone holds, from the pod's oldest piece on.
-      if (freeing && prefix && prefix !== freedTo) {
+      if (prefix && prefix !== freedTo) {
         const ans = await askLine('free ' + prefix, /^(Freed|Use: free|Old log)/);
         if (ans && ans.startsWith('Freed')) freedTo = prefix;
-        else log('Free failed: ' + (ans || 'no answer'), 'err');
+        else console.warn('Free failed: ' + (ans || 'no answer'));
       }
-      // Log still to fetch from the pod: one piece is 16 pages x 20 samples = 1.5 s at 208 Hz.
-      const todo = Math.round(missing.length * 16 * 20 / 208);
-      showCollect(`Collect is on · ` + (missing.length ? `fetching ${fmtTime(todo)} of log` : 'phone is up to date')
-        + (freeing ? '' : ` · not freeing: ${fmtTime(Math.round(ready * 16 * 20 / 208))} kept on the pod`));
+      setCollect(missing.length ? `fetching ${fmtTime(pieceSec(missing.length))} of log` : 'phone up to date');
       if (!missing.length) { await sleep(2000); continue; }
       const [s, k] = missing[0];
       let n = 1;
@@ -552,27 +598,13 @@ async function collectLoop() {
 async function fetchRun(s, k, n) {
   const start = ended;
   lastPieceMs = Date.now();
-  if (!(await write(`get ${s}.${k} ${n}`, true))) return;
+  if (!(await write(`get ${s}.${k} ${n}`))) return;
   while (connected && ended - start < n && Date.now() - lastPieceMs < 3000) {
     await new Promise(res => { wake = res; setTimeout(res, 500); });
   }
 }
 
-function showCollect(text) {
-  $('collectLine').textContent = text + (badPieces ? ` · ${badPieces} broken (asked again)` : '');
-}
-
-// Orange from 50 %, red from 75 %: the pod stops logging when its flash is full.
-function showBehind(pct) {
-  const el = $('behind');
-  const level = podState === 'LOG' && pct >= 75 ? 'red' : podState === 'LOG' && pct >= 50 ? 'orange' : null;
-  el.hidden = !level;
-  if (!level) return;
-  el.className = 'card warn ' + level;
-  el.textContent = `Pod flash ${pct} % full: the phone is behind. `
-    + (collecting && freeing ? 'Keep the phone near the pod and this page open: it catches up.'
-                             : 'Turn Collect on (with Free ticked), or the pod stops logging at 100 %.');
-}
+function setCollect(text) { if (text !== collectText) { collectText = text; showStatus(); } }
 
 function onData(dv) {
   const type = dv.getUint8(0), s = dv.getUint8(1);
@@ -591,16 +623,11 @@ function onData(dv) {
     const p = inbox.get(key);
     inbox.delete(key);
     ended++;
-    if (p && p.bytes === PIECE && crc32(p.buf) === crc) {
-      savePiece(podLogId, s, k, p.buf);
-    } else {
-      badPieces++;
-      log(`Piece ${key} came in broken: it will be asked again.`, 'err');
-    }
+    if (p && p.bytes === PIECE && crc32(p.buf) === crc) savePiece(podLogId, s, k, p.buf);
+    else console.warn(`Piece ${key} came in broken: it will be asked again.`);
     if (wake) wake();
   } else if (type === 0x4E) {                           // 'N': not on the pod
     ended++;
-    log(`Pod: piece ${key} is not there (freed or not finished).`, 'err');
     if (wake) wake();
   }
 }
@@ -617,43 +644,76 @@ function crc32(u8) {
 }
 
 // =====================================================================
-// Status line: "LOG s3 12% v87"
+// Status line from the pod: "LOG s3 12% v87", " !" at the end when it fell behind
 // =====================================================================
-const NAMES = { IDL: 'Idle', CNT: 'Countdown', LOG: 'Logging', ERR: 'Fault' };
+const NAMES = { IDL: 'Idle', CNT: 'Countdown', LOG: 'Logging', ERR: 'Fault', WAI: 'Memory full' };   // WAI: fw 0.3.1+
 function onStatus(dv) {
   const text = new TextDecoder().decode(dv);
-  if (text === 'OFF') { log('Pod is turning off. Plug in USB or press its reset button to turn it on.', 'err'); return; }
-  if (text.startsWith('OFF?')) { log('Pod stays on while on USB: unplug USB, then turn off.', 'err'); return; }
+  if (text === 'OFF') { showNote('The pod is turning off. Plug in USB or press its reset button to turn it on.'); return; }
+  if (text.startsWith('OFF?')) { showNote('The pod stays on while on USB: unplug USB, then turn it off.'); return; }
   const m = text.match(/^(\w+) s(\d+) (\d+)%(?: B\w)? v(\d+)/);
-  if (!m) { $('stateSub').textContent = text; return; }
+  if (!m) return;
   const was = podState;
   podState = m[1];
+  podSession = +m[2];
+  lastPct = +m[3];
+  battery = +m[4];
+  podFault = podState === 'LOG' && / !$/.test(text);
   if (podState === 'LOG' && was !== 'LOG') { logStartMs = Date.now(); marks = 0; }
   if (podState !== 'LOG') logStartMs = null;
+  if (was !== podState) renderSoon();
+  showStatus();
+  updateButtons();
+}
+
+function showStatus() {
+  if (podState === null) return;
   $('state').textContent = NAMES[podState] || podState;
   $('state').classList.toggle('log', podState === 'LOG');
-  $('stateSub').textContent = `Session ${m[2]} · flash ${m[3]} % used · battery ${m[4]} %`;
-  showBehind(+m[3]);
-  updateButtons();
+  $('stateSub').textContent = `Session ${podSession} · battery ${battery} %` + (collectText && connected ? ` · ${collectText}` : '');
+  showWarn();
+}
+
+// One warning box, the most important problem only.
+function showWarn() {
+  let level = null, text = '';
+  if (problem || fwProblem) { level = 'red'; text = problem || fwProblem; }
+  else if (lostAtMs !== null) {
+    level = 'red';
+    text = `Link to the pod lost ${mmss(Math.floor((Date.now() - lostAtMs) / 1000))} ago. `;
+    if (podState === 'LOG' && lastPct !== null)
+      text += `The pod keeps logging, but its memory fills up (${lastPct} % when the link was lost, full about ${Math.max(0, Math.round(13 * (100 - lastPct) / 100))} min later). `;
+    text += 'Keep the phone near the pod and this page open: it keeps trying.';
+  } else if (connected && podState === 'WAI') {
+    level = 'red';
+    text = 'Pod memory full: logging paused. It starts a new session by itself once the phone has collected the log. Keep the phone near the pod and this page open.';
+  } else if (connected && podState === 'LOG' && lastPct >= 50) {
+    level = lastPct >= 75 ? 'red' : 'orange';
+    text = `Pod memory ${lastPct} % full: the phone is behind. Keep the phone near the pod and this page open.`;
+  } else if (connected && podFault) {
+    level = 'orange';
+    text = 'The pod fell behind in this log and lost a few samples. It goes on logging.';
+  }
+  const el = $('warn');
+  el.hidden = !level;
+  el.className = 'card warn ' + (level || '');
+  el.textContent = text;
 }
 
 function updateButtons() {
   const logging = podState === 'LOG';
   $('bStart').disabled = !connected || logging;
-  $('bStop').disabled = !connected || !(logging || podState === 'CNT');
+  $('bStop').disabled = !connected || !(logging || podState === 'CNT' || podState === 'WAI');
   $('bMark').disabled = !connected || !logging;
   $('bMark').textContent = logging && marks ? `Mark (${marks})` : 'Mark';
-  $('bCollect').disabled = !connected && !collecting;
-  $('bCollect').textContent = collecting ? 'Collect: on' : 'Collect: off';
-  $('bCollect').classList.toggle('on', collecting);
 }
 
 // Time since the log started, as seen by this page (it starts counting when the
 // pod reports Logging; after a reconnect it starts again from that moment).
 setInterval(() => {
+  if (lostAtMs !== null) showWarn();
   if (logStartMs === null) { $('timer').textContent = ''; return; }
-  const s = Math.floor((Date.now() - logStartMs) / 1000);
-  $('timer').textContent = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+  $('timer').textContent = mmss(Math.floor((Date.now() - logStartMs) / 1000));
 }, 250);
 
 // Keep the screen on while connected, if the browser allows it.
@@ -661,20 +721,10 @@ async function keepAwake() {
   try { if ('wakeLock' in navigator) await navigator.wakeLock.request('screen'); } catch { /* not allowed */ }
 }
 
-function log(msg, cls) {
-  const el = $('log');
-  const line = document.createElement('div');
-  if (cls) line.className = cls;
-  line.textContent = msg;
-  el.append(line);
-  while (el.childNodes.length > 300) el.firstChild.remove();
-  el.scrollTop = el.scrollHeight;
-}
-
 updateButtons();
-showCollect(collecting ? 'Collect is on: the phone fetches the log while connected.' : 'Collect is off: the log stays on the pod (download it over USB).');
-if (window.indexedDB) openDb().catch(e => log('Phone storage failed: ' + e.message, 'err'));
-else log('This browser has no IndexedDB: the log cannot be kept on this phone.', 'err');
+showWarn();
+if (window.indexedDB) openDb().catch(e => { problem = 'Phone storage failed: ' + e.message; showWarn(); });
+else { problem = 'This browser has no storage for the log (IndexedDB).'; showWarn(); }
 </script>
 </body>
 </html>
