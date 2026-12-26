@@ -3,29 +3,32 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
-<title>ShoePod dev: save a file</title>
+<title>ShoePod dev</title>
 <!--
-  Test page for the buffered transfer work (roadmap milestone 2).
-  Step 0: can this browser (Bluefy on iPhone) save a big file from a web page?
-  It makes a 10 MB test file in the page (no Bluetooth) and offers it through
-  the share menu and through a download link.
+  Test page for the buffered transfer work (roadmap milestone 2). Not the
+  everyday remote (that is remote.html / index.html).
 
-  The bytes follow a fixed pattern, byte k = k % 251, so the copy that reaches
-  the laptop can be checked byte by byte.
+  Step 1: Bluetooth speed test. The pod (fw 0.2.3-dev+) sends numbered test
+  packets on the Data characteristic (9e1d0006) after "speedtest <kB>"; this
+  page counts them, checks every byte and measures the speed on the phone.
+  Packet: u32 packet number (little endian), then byte i = (number + i) & 0xFF.
+  (Step 0, saving a 10 MB file with the share menu, passed on 26 Dec 2026.)
 -->
 <style>
   :root {
     color-scheme: light;
     --page: #f4f4f2; --surface-1: #ffffff; --border: #e2e2de;
-    --text-primary: #191919; --text-secondary: #666666;
+    --text-primary: #191919; --text-secondary: #666666; --axis: #c9c9c4;
     --good: #0a7d24; --warn: #b35c00; --bad: #c62828; --mark: #257de0;
+    --btn: #191919; --btn-text: #ffffff;
   }
   @media (prefers-color-scheme: dark) {
     :root {
       color-scheme: dark;
       --page: #111111; --surface-1: #191919; --border: #2c2c2c;
-      --text-primary: #efefef; --text-secondary: #9c9c9c;
+      --text-primary: #efefef; --text-secondary: #9c9c9c; --axis: #3a3a3a;
       --good: #3cc461; --warn: #f0a040; --bad: #ff6b6b; --mark: #338ced;
+      --btn: #efefef; --btn-text: #191919;
     }
   }
   * { box-sizing: border-box; }
@@ -35,108 +38,256 @@
     font: 16px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif;
   }
   main { max-width: 520px; margin: 0 auto; display: grid; gap: 12px; }
-  h1 { font-size: 20px; margin: 0; }
+  header { display: flex; align-items: center; gap: 10px; }
+  h1 { font-size: 20px; margin: 0 auto 0 0; }
   .card { background: var(--surface-1); border: 1px solid var(--border); border-radius: 12px; padding: 12px 14px; }
   .sub { font-size: 14px; color: var(--text-secondary); }
-  button, a.btn {
-    display: block; width: 100%; text-align: center; text-decoration: none;
-    font: inherit; font-size: 20px; font-weight: 650; border: 0; border-radius: 14px;
-    padding: 20px 10px; color: #fff; cursor: pointer; touch-action: manipulation;
+  button {
+    font: inherit; border: 1px solid var(--btn); background: var(--btn); color: var(--btn-text);
+    border-radius: 10px; padding: 10px 14px; cursor: pointer; touch-action: manipulation;
   }
-  #bShare { background: var(--mark); }
-  #aDownload { background: var(--good); }
-  button:disabled, a.btn.off { opacity: .35; pointer-events: none; }
-  table { width: 100%; border-collapse: collapse; font-size: 14px; }
-  td { padding: 3px 0; vertical-align: top; }
-  td:last-child { text-align: right; font-variant-numeric: tabular-nums; }
-  .yes { color: var(--good); } .no { color: var(--bad); }
+  button:disabled { opacity: .35; cursor: default; }
+  .conn { display: flex; align-items: center; gap: 6px; color: var(--text-secondary); font-size: 14px; }
+  .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--axis); }
+  .dot.on { background: var(--good); }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .grid2 button { padding: 18px 8px; font-size: 18px; font-weight: 650; border-radius: 14px; }
+  .speed { background: var(--mark) !important; border-color: var(--mark) !important; color: #fff !important; }
+  #bStart { background: var(--good); border-color: var(--good); color: #fff; }
+  #bStop  { background: var(--bad);  border-color: var(--bad);  color: #fff; }
+  .state { font-size: 22px; font-weight: 650; }
+  .state.log { color: var(--good); }
+  #progress { font-size: 14px; color: var(--text-secondary); font-variant-numeric: tabular-nums; min-height: 1.4em; }
+  table { width: 100%; border-collapse: collapse; font-size: 14px; font-variant-numeric: tabular-nums; }
+  th, td { padding: 4px 4px; text-align: right; border-bottom: 1px solid var(--border); }
+  th:first-child, td:first-child { text-align: left; }
+  th { font-weight: 600; color: var(--text-secondary); }
+  .ok { color: var(--good); font-weight: 650; } .bad { color: var(--bad); font-weight: 650; }
   #log {
     font: 13px/1.45 ui-monospace, Menlo, Consolas, monospace; white-space: pre-wrap;
-    margin: 0; max-height: 40vh; overflow: auto;
+    max-height: 36vh; overflow: auto; margin: 0;
   }
-  #log .err { color: var(--warn); }
+  #log .me { color: var(--text-secondary); } #log .err { color: var(--warn); }
 </style>
 </head>
 <body>
 <main>
-  <h1>ShoePod dev: save a file</h1>
-  <div class="sub">
-    Step 0 test, no Bluetooth needed. The page makes a <b id="sizeText">10 MB</b> test file
-    named <b id="nameText"></b>. Try both buttons.
-  </div>
-
-  <button id="bShare" disabled>1. Share menu (Save to Files)</button>
-  <a class="btn off" id="aDownload">2. Download link</a>
+  <header>
+    <h1>ShoePod dev</h1>
+    <span class="conn"><span class="dot" id="dot"></span><span id="connText">Not connected</span></span>
+    <button id="bConnect">Connect</button>
+  </header>
 
   <div class="card">
-    <table id="info"></table>
+    <div class="state" id="state">-</div>
+    <div class="sub" id="stateSub">Step 1: Bluetooth speed test. Press Connect and pick ShoePod.</div>
+  </div>
+
+  <div class="grid2">
+    <button class="speed" id="bSpeed200" disabled>Speed test 200 kB</button>
+    <button class="speed" id="bSpeed1000" disabled>Speed test 1 MB</button>
+    <button id="bStart" disabled>Start log</button>
+    <button id="bStop" disabled>Stop log</button>
+  </div>
+  <div id="progress"></div>
+
+  <div class="card">
+    <table>
+      <thead><tr><th>Test</th><th>Packets</th><th>Lost</th><th>Wrong</th><th>Size</th><th>kB/s</th></tr></thead>
+      <tbody id="results"></tbody>
+    </table>
+    <div class="sub" style="margin-top:6px">Goal: 10 kB/s or more, 0 lost, 0 wrong. The pod logs 2.7 kB/s at 208 Hz.</div>
   </div>
 
   <div class="card"><pre id="log"></pre></div>
 </main>
 
 <script>
-const SIZE = 10 * 1024 * 1024;           // 10 MB, about 40 min of pod data at 208 Hz
-const NAME = 'shoepod-test-10MB.bin';
+// ---- BLE UUIDs (docs/BLE-interface.md) ----
+const SVC    = '9e1d0001-7c4b-4c1e-8a3f-5b2d6e8f0a11';
+const CMD    = '9e1d0002-7c4b-4c1e-8a3f-5b2d6e8f0a11';
+const STATUS = '9e1d0003-7c4b-4c1e-8a3f-5b2d6e8f0a11';
+const REPLY  = '9e1d0005-7c4b-4c1e-8a3f-5b2d6e8f0a11';
+const DATA   = '9e1d0006-7c4b-4c1e-8a3f-5b2d6e8f0a11';
+
 const $ = id => document.getElementById(id);
-$('nameText').textContent = NAME;
-$('sizeText').textContent = `${SIZE / 1048576} MB (${SIZE.toLocaleString('en')} bytes)`;
+let device = null, cmdChar = null, connected = false, wantConnected = false;
+let podState = null, replyBuf = '';
+let test = null;   // the running speed test
 
-function log(msg, cls) {
-  const d = document.createElement('div');
-  if (cls) d.className = cls;
-  d.textContent = new Date().toLocaleTimeString() + '  ' + msg;
-  $('log').append(d);
-  $('log').scrollTop = $('log').scrollHeight;
-}
-function info(label, ok, text) {
-  const tr = document.createElement('tr');
-  tr.innerHTML = '<td></td><td></td>';
-  tr.children[0].textContent = label;
-  tr.children[1].textContent = text ?? (ok ? 'yes' : 'no');
-  if (ok !== null) tr.children[1].className = ok ? 'yes' : 'no';
-  $('info').append(tr);
-}
+if (!navigator.bluetooth) { log('No Web Bluetooth here: open this page in Bluefy (iPhone) or Chrome/Edge.', 'err'); $('bConnect').disabled = true; }
 
-// Make the file when the page opens: the share menu must open straight from the
-// tap, with no slow work in between, or iOS refuses it.
-const t0 = performance.now();
-const bytes = new Uint8Array(SIZE);
-for (let k = 0; k < SIZE; k++) bytes[k] = k % 251;
-const file = new File([bytes], NAME, { type: 'application/octet-stream' });
-log(`Test file ready: ${file.size.toLocaleString('en')} bytes in ${Math.round(performance.now() - t0)} ms`);
-
-// What this browser offers (for the later steps too).
-const canShareFiles = !!(navigator.canShare && navigator.canShare({ files: [file] }));
-info('Browser', null, navigator.userAgent.match(/Bluefy\/[\d.]+|CriOS\/[\d.]+|Version\/[\d.]+ (Mobile\/\w+ )?Safari|Chrome\/[\d.]+|Edg\/[\d.]+/)?.[0] || 'unknown');
-info('Web Bluetooth', !!navigator.bluetooth);
-info('Share menu (navigator.share)', !!navigator.share);
-info('Share menu with files', canShareFiles);
-info('Download link (a download)', 'download' in document.createElement('a'));
-info('Page storage (IndexedDB)', !!window.indexedDB);
-if (navigator.storage && navigator.storage.estimate) {
-  navigator.storage.estimate().then(e => info('Storage space for this page', null,
-    e.quota ? `${Math.round(e.quota / 1048576).toLocaleString('en')} MB` : 'unknown'));
-} else info('Storage space for this page', null, 'unknown');
-
-// 1. Share menu
-$('bShare').disabled = !navigator.share;
-$('bShare').onclick = async () => {
-  log('Opening the share menu...');
+// ---------- connection ----------
+$('bConnect').onclick = async () => {
+  if (connected) { wantConnected = false; device.gatt.disconnect(); return; }
   try {
-    await navigator.share({ files: [file], title: NAME });
-    log('Share menu closed: the file was handed over (saved, sent...).');
-  } catch (e) {
-    log(`Share failed: ${e.name}: ${e.message}`, 'err');
-  }
+    if (!device) {
+      device = await navigator.bluetooth.requestDevice({
+        filters: [{ name: 'ShoePod' }, { services: [0x1814] }],
+        optionalServices: [SVC],
+      });
+      device.addEventListener('gattserverdisconnected', onDisconnected);
+    }
+    wantConnected = true;
+    await connect();
+  } catch (e) { log('Connect failed: ' + e.message, 'err'); setConn(false); }
 };
 
-// 2. Download link
-const url = URL.createObjectURL(file);
-$('aDownload').href = url;
-$('aDownload').download = NAME;
-$('aDownload').classList.remove('off');
-$('aDownload').onclick = () => log('Download link tapped. Look for a download prompt, or in Files > Downloads.');
+async function connect() {
+  setConn(false, 'Connecting...');
+  const server = await device.gatt.connect();
+  const svc = await server.getPrimaryService(SVC);
+  cmdChar = await svc.getCharacteristic(CMD);
+  const st = await svc.getCharacteristic(STATUS);
+  st.addEventListener('characteristicvaluechanged', e => onStatus(e.target.value));
+  await st.startNotifications();
+  const rep = await svc.getCharacteristic(REPLY);
+  rep.addEventListener('characteristicvaluechanged', e => onReply(e.target.value));
+  await rep.startNotifications();
+  let data = null;
+  try { data = await svc.getCharacteristic(DATA); }
+  catch { log('This pod has no Data channel: flash fw 0.2.3-dev or newer.', 'err'); }
+  if (data) {
+    data.addEventListener('characteristicvaluechanged', e => onData(e.target.value));
+    await data.startNotifications();
+  }
+  setConn(true);
+  log('Connected to ' + (device.name || 'pod'), 'me');
+  onStatus(await st.readValue());
+  await sendTime();
+  try { if ('wakeLock' in navigator) await navigator.wakeLock.request('screen'); } catch { /* not allowed */ }
+}
+
+async function onDisconnected() {
+  setConn(false);
+  if (test) finishTest('link lost');
+  if (!wantConnected) { log('Disconnected.', 'me'); return; }
+  log('Link lost. Reconnecting...', 'err');
+  for (let i = 0; i < 5 && wantConnected; i++) {
+    await new Promise(r => setTimeout(r, 1500));
+    try { await connect(); return; } catch (e) { /* try again */ }
+  }
+  log('Could not reconnect: press Reconnect.', 'err');
+}
+
+function setConn(on, text) {
+  connected = on;
+  $('dot').classList.toggle('on', on);
+  $('connText').textContent = text || (on ? 'Connected' : 'Not connected');
+  $('bConnect').textContent = on ? 'Disconnect' : (device ? 'Reconnect' : 'Connect');
+  updateButtons();
+}
+
+function updateButtons() {
+  const logging = podState === 'LOG';
+  $('bSpeed200').disabled = $('bSpeed1000').disabled = !connected || !!test;
+  $('bStart').disabled = !connected || logging;
+  $('bStop').disabled = !connected || !logging;
+}
+
+// ---------- commands ----------
+async function write(cmd) {
+  log('> ' + cmd, 'me');
+  try { await cmdChar.writeValueWithResponse(new TextEncoder().encode(cmd)); }
+  catch (e) { log('Send failed: ' + e.message, 'err'); }
+}
+async function sendTime() { if (cmdChar) await write('time ' + Date.now()); }
+$('bStart').onclick = async () => { await sendTime(); await write('start'); };
+$('bStop').onclick = async () => { await sendTime(); await write('stop'); };
+$('bSpeed200').onclick = () => startTest(200);
+$('bSpeed1000').onclick = () => startTest(1000);
+
+// ---------- speed test ----------
+function startTest(kb) {
+  test = { kb, logging: podState === 'LOG', total: null, seen: new Set(), packets: 0,
+           bytes: 0, size: 0, wrong: 0, t0: null, t1: null, timer: null };
+  updateButtons();
+  $('progress').textContent = 'Waiting for the pod...';
+  write('speedtest ' + kb);
+}
+
+function onData(dv) {
+  if (!test) return;
+  const now = performance.now();
+  if (test.t0 === null) test.t0 = now;
+  test.t1 = now;
+  const n = dv.getUint32(0, true);
+  let ok = true;
+  for (let i = 4; i < dv.byteLength; i++) if (dv.getUint8(i) !== ((n + i) & 0xFF)) { ok = false; break; }
+  if (!ok) test.wrong++;
+  test.seen.add(n);
+  test.packets++;
+  test.bytes += dv.byteLength;
+  test.size = Math.max(test.size, dv.byteLength);
+  if (test.packets % 50 === 0 || test.packets === test.total) {
+    $('progress').textContent = `${test.seen.size} / ${test.total ?? '?'} packets, ${(test.bytes / 1024).toFixed(0)} kB`;
+  }
+  if (test.total !== null && test.seen.size >= test.total) finishTest();
+}
+
+function finishTest(why) {
+  if (!test) return;
+  const t = test; test = null;
+  clearTimeout(t.timer);
+  const secs = t.t1 !== null && t.t1 > t.t0 ? (t.t1 - t.t0) / 1000 : 0;
+  const kbs = secs ? t.bytes / 1024 / secs : 0;
+  const lost = t.total !== null ? t.total - t.seen.size : NaN;
+  const tr = document.createElement('tr');
+  const cells = [
+    `${t.kb >= 1000 ? t.kb / 1000 + ' MB' : t.kb + ' kB'}${t.logging ? ', logging' : ''}`,
+    `${t.seen.size}/${t.total ?? '?'}`, isNaN(lost) ? '?' : lost, t.wrong, t.size, kbs.toFixed(1),
+  ];
+  cells.forEach((c, i) => {
+    const td = document.createElement('td');
+    td.textContent = c;
+    if (i === 2 || i === 3) td.className = c === 0 ? 'ok' : 'bad';
+    if (i === 5) td.className = kbs >= 10 ? 'ok' : 'bad';
+    tr.append(td);
+  });
+  $('results').append(tr);
+  $('progress').textContent = why ? `Test ended: ${why}` : `Done: ${t.bytes.toLocaleString('en')} bytes in ${secs.toFixed(1)} s`;
+  log(`Speed test result: ${cells.join(' | ')}${why ? ' (' + why + ')' : ''}`);
+  updateButtons();
+}
+
+// ---------- replies ----------
+function onReply(dv) {
+  replyBuf += new TextDecoder().decode(dv);
+  let i;
+  while ((i = replyBuf.indexOf('\n')) >= 0) {
+    const line = replyBuf.slice(0, i);
+    replyBuf = replyBuf.slice(i + 1);
+    log(line);
+    const m = line.match(/^Speed test: (\d+) packets/);
+    if (m && test) test.total = +m[1];
+    // "sent" means queued on the pod: give the last packets 3 s to arrive
+    if (/^Speed test sent/.test(line) && test) test.timer = setTimeout(() => finishTest('some packets never came'), 3000);
+    if (/^Speed test( stopped|:.*first|.*already)/.test(line) && test && test.total === null) finishTest('pod refused');
+  }
+}
+
+// ---------- status line: "LOG s3 12% v87" ----------
+const NAMES = { IDL: 'Idle', CNT: 'Countdown', LOG: 'Logging', ERR: 'Fault' };
+function onStatus(dv) {
+  const text = new TextDecoder().decode(dv);
+  const m = text.match(/^(\w+) s(\d+) (\d+)%(?: B\w)? v(\d+)/);
+  if (!m) { $('stateSub').textContent = text; return; }
+  podState = m[1];
+  $('state').textContent = NAMES[podState] || podState;
+  $('state').classList.toggle('log', podState === 'LOG');
+  $('stateSub').textContent = `Session ${m[2]} · flash ${m[3]} % used · battery ${m[4]} %`;
+  updateButtons();
+}
+
+function log(msg, cls) {
+  const el = $('log');
+  const line = document.createElement('div');
+  if (cls) line.className = cls;
+  line.textContent = msg;
+  el.append(line);
+  while (el.childNodes.length > 300) el.firstChild.remove();
+  el.scrollTop = el.scrollHeight;
+}
 </script>
 </body>
 </html>
